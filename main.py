@@ -33,17 +33,26 @@ class MultiSymbolApp:
         ctrl_frame = tk.Frame(self.root)
         ctrl_frame.pack(fill=tk.X, padx=10, pady=5)
 
-        tk.Label(ctrl_frame, text="Толщина кисти:").pack(side=tk.LEFT)
+        # Переключатель инструмента: Кисть / Ластик
+        self.tool_var = tk.StringVar(value="brush")
+        tk.Radiobutton(
+            ctrl_frame, text="Brush", variable=self.tool_var, value="brush", indicatoron=False, width=8
+        ).pack(side=tk.LEFT, padx=2)
+        tk.Radiobutton(
+            ctrl_frame, text="Rubber", variable=self.tool_var, value="rubber", indicatoron=False, width=8
+        ).pack(side=tk.LEFT, padx=(2, 12))
+
+        tk.Label(ctrl_frame, text="Размер:").pack(side=tk.LEFT)
         self.brush_size = tk.IntVar(value=16)
-        tk.Scale(ctrl_frame, from_=6, to=32, orient=tk.HORIZONTAL, variable=self.brush_size).pack(
-            side=tk.LEFT, padx=10
+        tk.Scale(ctrl_frame, from_=6, to=40, orient=tk.HORIZONTAL, variable=self.brush_size).pack(
+            side=tk.LEFT, padx=8
         )
 
-        tk.Button(ctrl_frame, text="Clear", command=self.clear, width=12).pack(side=tk.LEFT, padx=10)
+        tk.Button(ctrl_frame, text="Clear", command=self.clear, width=10).pack(side=tk.LEFT, padx=8)
         tk.Button(
             ctrl_frame, text="Predict", command=self.segment_and_predict,
-            bg="#d0f0c0", font=("Arial", 11, "bold"), width=18
-        ).pack(side=tk.RIGHT, padx=10)
+            bg="#d0f0c0", font=("Arial", 11, "bold"), width=16
+        ).pack(side=tk.RIGHT, padx=8)
 
         self.total_result_label = tk.Label(
             self.root, text="Нарисуйте несколько символов с пробелами и нажмите Predict",
@@ -55,31 +64,50 @@ class MultiSymbolApp:
         self.last_x: int | None = None
         self.last_y: int | None = None
 
+        # ЛКМ — выбранный инструмент (кисть или ластик)
         self.canvas.bind("<Button-1>", self.start_draw)
         self.canvas.bind("<B1-Motion>", self.draw)
         self.canvas.bind("<ButtonRelease-1>", self.reset_pos)
+
+        # ПКМ — быстрый ластик без переключения режима
+        self.canvas.bind("<Button-3>", self.start_erase)
+        self.canvas.bind("<B3-Motion>", self.erase)
+        self.canvas.bind("<ButtonRelease-3>", self.reset_pos)
 
     def start_draw(self, event: tk.Event) -> None:
         self.last_x, self.last_y = event.x, event.y
         self.draw(event)
 
+    def start_erase(self, event: tk.Event) -> None:
+        self.last_x, self.last_y = event.x, event.y
+        self.erase(event)
+
     def reset_pos(self, _event: tk.Event) -> None:
         self.last_x, self.last_y = None, None
 
-    def draw(self, event: tk.Event) -> None:
-        x, y = event.x, event.y
-        r = self.brush_size.get() // 2
+    def _apply_stroke(self, x: int, y: int, is_eraser: bool) -> None:
+        size = self.brush_size.get()
+        r = size // 2
+        tk_color = "white" if is_eraser else "black"
+        pil_color = 0 if is_eraser else 255
 
         if self.last_x is not None and self.last_y is not None:
             self.canvas.create_line(
                 self.last_x, self.last_y, x, y,
-                width=self.brush_size.get(), fill="black",
+                width=size, fill=tk_color,
                 capstyle=tk.ROUND, smooth=True
             )
-            self.draw_ctx.line([self.last_x, self.last_y, x, y], fill=255, width=self.brush_size.get())
-            self.draw_ctx.ellipse([x - r, y - r, x + r, y + r], fill=255)
+            self.draw_ctx.line([self.last_x, self.last_y, x, y], fill=pil_color, width=size)
+            self.draw_ctx.ellipse([x - r, y - r, x + r, y + r], fill=pil_color)
 
         self.last_x, self.last_y = x, y
+
+    def draw(self, event: tk.Event) -> None:
+        is_eraser = self.tool_var.get() == "rubber"
+        self._apply_stroke(event.x, event.y, is_eraser=is_eraser)
+
+    def erase(self, event: tk.Event) -> None:
+        self._apply_stroke(event.x, event.y, is_eraser=True)
 
     def clear(self) -> None:
         self.canvas.delete("all")
