@@ -26,7 +26,7 @@ from sklearn.metrics import accuracy_score, confusion_matrix, ConfusionMatrixDis
 - Сформируйте обчающую и тестовую выборки.
 """
 
-df = pd.read_csv('images.csv', dtype={'Target': str})
+df = pd.read_csv('learning_datasets/images.csv', dtype={'Target': str})
 df
 
 plt.imshow(df.iloc[123].values[1:].astype(float).reshape(28, 28))
