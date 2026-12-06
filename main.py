@@ -1,3 +1,5 @@
+import ast
+import operator
 import tkinter as tk
 from tkinter import messagebox
 import numpy as np
@@ -6,12 +8,62 @@ from PIL import Image, ImageDraw
 from symbol_window import SymbolWindowPair
 
 
+# Словарь преобразования текстовых меток классов в математические символы
+TOKEN_MAP: dict[str, str] = {
+    "plus": "+",
+    "add": "+",
+    "minus": "-",
+    "sub": "-",
+    "mul": "*",
+    "times": "*",
+    "div": "/",
+    "dec": ".",
+    "dot": ".",
+    "point": ".",
+    "lparen": "(",
+    "rparen": ")",
+    "eq": "=",
+}
+
+# Разрешённые математические операторы для безопасного вычисления
+SAFE_OPERATORS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+    ast.USub: operator.neg,
+    ast.UAdd: operator.pos,
+}
+
+
+def safe_eval_math(expr: str) -> float | int:
+    """Безопасно вычисляет арифметическое выражение без использования eval()."""
+    def _eval_node(node: ast.AST) -> float | int:
+        if isinstance(node, ast.Expression):
+            return _eval_node(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in SAFE_OPERATORS:
+            left = _eval_node(node.left)
+            right = _eval_node(node.right)
+            return SAFE_OPERATORS[type(node.op)](left, right)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in SAFE_OPERATORS:
+            return SAFE_OPERATORS[type(node.op)](_eval_node(node.operand))
+        raise ValueError("Неподдерживаемая операция в выражении")
+
+    parsed = ast.parse(expr, mode="eval")
+    return _eval_node(parsed)
+
+
 class MultiSymbolApp:
-    """Главное широкое окно для ввода строки символов, её сегментации и общего предсказания."""
+    """Главное широкое окно для ввода строки символов, её сегментации и вычисления выражения."""
 
     def __init__(self, model_path: str = "model_weights/model.pkl") -> None:
         self.root = tk.Tk()
-        self.root.title("Ввод строки символов")
+        self.root.title("Ввод и вычисление выражения")
         self.root.geometry("+50+20")
 
         try:
@@ -33,7 +85,6 @@ class MultiSymbolApp:
         ctrl_frame = tk.Frame(self.root)
         ctrl_frame.pack(fill=tk.X, padx=10, pady=5)
 
-        # Переключатель инструмента: Кисть / Ластик
         self.tool_var = tk.StringVar(value="brush")
         tk.Radiobutton(
             ctrl_frame, text="Brush", variable=self.tool_var, value="brush", indicatoron=False, width=8
@@ -55,7 +106,7 @@ class MultiSymbolApp:
         ).pack(side=tk.RIGHT, padx=8)
 
         self.total_result_label = tk.Label(
-            self.root, text="Нарисуйте несколько символов с пробелами и нажмите Predict",
+            self.root, text="Нарисуйте выражение с пробелами и нажмите Predict",
             font=("Arial", 15, "bold"), fg="#1a472a"
         )
         self.total_result_label.pack(pady=8)
@@ -64,12 +115,10 @@ class MultiSymbolApp:
         self.last_x: int | None = None
         self.last_y: int | None = None
 
-        # ЛКМ — выбранный инструмент (кисть или ластик)
         self.canvas.bind("<Button-1>", self.start_draw)
         self.canvas.bind("<B1-Motion>", self.draw)
         self.canvas.bind("<ButtonRelease-1>", self.reset_pos)
 
-        # ПКМ — быстрый ластик без переключения режима
         self.canvas.bind("<Button-3>", self.start_erase)
         self.canvas.bind("<B3-Motion>", self.erase)
         self.canvas.bind("<ButtonRelease-3>", self.reset_pos)
@@ -113,7 +162,7 @@ class MultiSymbolApp:
         self.canvas.delete("all")
         self.image = Image.new("L", (self.canvas_w, self.canvas_h), color=0)
         self.draw_ctx = ImageDraw.Draw(self.image)
-        self.total_result_label.config(text="Нарисуйте несколько символов с пробелами и нажмите Predict")
+        self.total_result_label.config(text="Нарисуйте выражение с пробелами и нажмите Predict")
 
         for win_pair in self.symbol_windows:
             win_pair.destroy()
@@ -166,6 +215,24 @@ class MultiSymbolApp:
 
         return symbol_images
 
+    def _format_and_calculate(self, raw_tokens: list[str]) -> str:
+        """Преобразует метки классов в выражение и вычисляет его значение."""
+        mapped = [TOKEN_MAP.get(tok.lower(), tok) for tok in raw_tokens]
+        expr = "".join(mapped).rstrip("=")
+
+        try:
+            value = safe_eval_math(expr)
+            # Убираем лишний .0 у целых результатов деления, если нужно, или округляем дробь
+            if isinstance(value, float):
+                value_str = f"{value:.6g}"
+            else:
+                value_str = str(value)
+            return f"Выражение: {expr} = {value_str}"
+        except ZeroDivisionError:
+            return f"Выражение: {expr} | Ошибка: деление на ноль"
+        except Exception:
+            return f"Распознано: {expr} (не удалось вычислить)"
+
     def segment_and_predict(self) -> None:
         if self.model is None:
             messagebox.showwarning("Внимание", "Модель не загружена!")
@@ -194,8 +261,8 @@ class MultiSymbolApp:
             predictions.append(pred)
             self.symbol_windows.append(win_pair)
 
-        result_str = "".join(predictions)
-        self.total_result_label.config(text=f"Результат строки: {result_str}")
+        result_text = self._format_and_calculate(predictions)
+        self.total_result_label.config(text=result_text)
 
 
 if __name__ == "__main__":
