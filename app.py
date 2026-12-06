@@ -1,5 +1,5 @@
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 import numpy as np
 import pandas as pd
 import pickle
@@ -36,21 +36,38 @@ class PixelEditor:
         tk.Button(btn_frame, text="Predict", command=self.predict, bg="#d0f0c0").pack(side=tk.LEFT, expand=True)
         tk.Button(btn_frame, text="Print", command=self.print_pixels).pack(side=tk.RIGHT)
 
+        # --- Панель прогресс-баров с вероятностями ---
+        self.proba_bars: dict[object, tuple[ttk.Progressbar, tk.Label]] = {}
+        if self.model is not None and hasattr(self.model, "classes_"):
+            proba_frame = tk.LabelFrame(self.root, text="Вероятности классов", padx=8, pady=5)
+            proba_frame.pack(fill=tk.X, padx=10, pady=5)
+
+            for cls in self.model.classes_:
+                row = tk.Frame(proba_frame)
+                row.pack(fill=tk.X, pady=1)
+
+                tk.Label(row, text=f"{cls}:", width=6, anchor="w", font=("Arial", 9, "bold")).pack(side=tk.LEFT)
+
+                bar = ttk.Progressbar(row, orient=tk.HORIZONTAL, mode="determinate", maximum=100)
+                bar.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+
+                pct_label = tk.Label(row, text="0.0%", width=6, anchor="e", font=("Arial", 9))
+                pct_label.pack(side=tk.RIGHT)
+
+                self.proba_bars[cls] = (bar, pct_label)
+
         # --- Второе окно (рисование в высоком разрешении 280x280) ---
-        self.hr_size = 280  # В 10 раз больше целевого 28x28
+        self.hr_size = 280
         self.hr_window = tk.Toplevel(self.root)
         self.hr_window.title("Окно рисования (280x280)")
-        # Размещаем второе окно правее главного
         self.hr_window.geometry(f"+{canvas_size + 50}+50")
 
         self.hr_canvas = tk.Canvas(self.hr_window, width=self.hr_size, height=self.hr_size, bg="white", cursor="cross")
         self.hr_canvas.pack()
 
-        # Буфер изображения в памяти (0 - чёрный фон, 255 - белый штрих, как в MNIST)
         self.hr_image = Image.new("L", (self.hr_size, self.hr_size), color=0)
         self.hr_draw = ImageDraw.Draw(self.hr_image)
 
-        # Ползунок толщины кисти для высокого разрешения
         brush_frame = tk.Frame(self.hr_window)
         brush_frame.pack(fill=tk.X, padx=10, pady=5)
 
@@ -66,7 +83,6 @@ class PixelEditor:
 
         tk.Button(self.hr_window, text="Очистить холст", command=self.clear).pack(pady=5)
 
-        # Переменные для плавного рисования линий без разрывов
         self.last_x: int | None = None
         self.last_y: int | None = None
 
@@ -86,13 +102,11 @@ class PixelEditor:
         r = self.brush_size.get() // 2
 
         if self.last_x is not None and self.last_y is not None:
-            # Рисуем на холсте Tkinter (чёрным по белому)
             self.hr_canvas.create_line(
                 self.last_x, self.last_y, x, y,
                 width=self.brush_size.get(), fill="black",
                 capstyle=tk.ROUND, smooth=True
             )
-            # Дублируем штрих в буфер PIL (белым по чёрному: 0..255)
             self.hr_draw.line(
                 [self.last_x, self.last_y, x, y],
                 fill=255, width=self.brush_size.get()
@@ -112,7 +126,6 @@ class PixelEditor:
             for x in range(28):
                 val = self.pixels[y][x]
                 if val > 0:
-                    # Инвертируем для отображения (255 -> чёрный #000000, 0 -> белый #ffffff)
                     shade = 255 - val
                     color = f"#{shade:02x}{shade:02x}{shade:02x}"
                     self.canvas.create_rectangle(
@@ -128,6 +141,10 @@ class PixelEditor:
         self.hr_image = Image.new("L", (self.hr_size, self.hr_size), color=0)
         self.hr_draw = ImageDraw.Draw(self.hr_image)
         self.result_label.config(text="Нарисуйте во втором окне")
+
+        for bar, pct_label in self.proba_bars.values():
+            bar["value"] = 0
+            pct_label.config(text="0.0%")
 
     def print_pixels(self) -> None:
         for row in self.pixels:
@@ -150,6 +167,13 @@ class PixelEditor:
             proba = self.model.predict_proba(input_data)[0]
             confidence = np.max(proba) * 100
             self.result_label.config(text=f"Предсказание: {prediction} ({confidence:.1f}%)")
+
+            for cls, prob in zip(self.model.classes_, proba):
+                if cls in self.proba_bars:
+                    pct = prob * 100
+                    bar, pct_label = self.proba_bars[cls]
+                    bar["value"] = pct
+                    pct_label.config(text=f"{pct:.1f}%")
         else:
             self.result_label.config(text=f"Предсказание: {prediction}")
 
