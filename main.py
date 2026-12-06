@@ -1,0 +1,175 @@
+import tkinter as tk
+from tkinter import messagebox
+import numpy as np
+import pickle
+from PIL import Image, ImageDraw
+from symbol_window import SymbolWindowPair
+
+
+class MultiSymbolApp:
+    """Главное широкое окно для ввода строки символов, её сегментации и общего предсказания."""
+
+    def __init__(self, model_path: str = "model_weights/model.pkl") -> None:
+        self.root = tk.Tk()
+        self.root.title("Ввод строки символов")
+        self.root.geometry("+50+20")
+
+        try:
+            with open(model_path, "rb") as file:
+                self.model = pickle.load(file)
+        except Exception as e:
+            messagebox.showerror("Ошибка загрузки", f"Не удалось загрузить модель:\n{e}")
+            self.model = None
+
+        self.canvas_w = 900
+        self.canvas_h = 240
+
+        self.canvas = tk.Canvas(self.root, width=self.canvas_w, height=self.canvas_h, bg="white", cursor="cross")
+        self.canvas.pack(padx=10, pady=10)
+
+        self.image = Image.new("L", (self.canvas_w, self.canvas_h), color=0)
+        self.draw_ctx = ImageDraw.Draw(self.image)
+
+        ctrl_frame = tk.Frame(self.root)
+        ctrl_frame.pack(fill=tk.X, padx=10, pady=5)
+
+        tk.Label(ctrl_frame, text="Толщина кисти:").pack(side=tk.LEFT)
+        self.brush_size = tk.IntVar(value=16)
+        tk.Scale(ctrl_frame, from_=6, to=32, orient=tk.HORIZONTAL, variable=self.brush_size).pack(
+            side=tk.LEFT, padx=10
+        )
+
+        tk.Button(ctrl_frame, text="Clear", command=self.clear, width=12).pack(side=tk.LEFT, padx=10)
+        tk.Button(
+            ctrl_frame, text="Predict", command=self.segment_and_predict,
+            bg="#d0f0c0", font=("Arial", 11, "bold"), width=18
+        ).pack(side=tk.RIGHT, padx=10)
+
+        self.total_result_label = tk.Label(
+            self.root, text="Нарисуйте несколько символов с пробелами и нажмите Predict",
+            font=("Arial", 15, "bold"), fg="#1a472a"
+        )
+        self.total_result_label.pack(pady=8)
+
+        self.symbol_windows: list[SymbolWindowPair] = []
+        self.last_x: int | None = None
+        self.last_y: int | None = None
+
+        self.canvas.bind("<Button-1>", self.start_draw)
+        self.canvas.bind("<B1-Motion>", self.draw)
+        self.canvas.bind("<ButtonRelease-1>", self.reset_pos)
+
+    def start_draw(self, event: tk.Event) -> None:
+        self.last_x, self.last_y = event.x, event.y
+        self.draw(event)
+
+    def reset_pos(self, _event: tk.Event) -> None:
+        self.last_x, self.last_y = None, None
+
+    def draw(self, event: tk.Event) -> None:
+        x, y = event.x, event.y
+        r = self.brush_size.get() // 2
+
+        if self.last_x is not None and self.last_y is not None:
+            self.canvas.create_line(
+                self.last_x, self.last_y, x, y,
+                width=self.brush_size.get(), fill="black",
+                capstyle=tk.ROUND, smooth=True
+            )
+            self.draw_ctx.line([self.last_x, self.last_y, x, y], fill=255, width=self.brush_size.get())
+            self.draw_ctx.ellipse([x - r, y - r, x + r, y + r], fill=255)
+
+        self.last_x, self.last_y = x, y
+
+    def clear(self) -> None:
+        self.canvas.delete("all")
+        self.image = Image.new("L", (self.canvas_w, self.canvas_h), color=0)
+        self.draw_ctx = ImageDraw.Draw(self.image)
+        self.total_result_label.config(text="Нарисуйте несколько символов с пробелами и нажмите Predict")
+
+        for win_pair in self.symbol_windows:
+            win_pair.destroy()
+        self.symbol_windows.clear()
+
+    def _split_symbols_by_width(self) -> list[Image.Image]:
+        """Разделяет строку по вертикальным пустым промежуткам (по ширине) и центрирует каждый символ в 280x280."""
+        arr = np.array(self.image, dtype=np.uint8)
+        col_sums = arr.sum(axis=0)
+
+        segments: list[tuple[int, int]] = []
+        in_char = False
+        start_x = 0
+
+        for x, val in enumerate(col_sums):
+            if val > 0 and not in_char:
+                in_char = True
+                start_x = x
+            elif val == 0 and in_char:
+                in_char = False
+                if x - start_x >= 4:
+                    segments.append((start_x, x))
+
+        if in_char and self.canvas_w - start_x >= 4:
+            segments.append((start_x, self.canvas_w))
+
+        symbol_images: list[Image.Image] = []
+        for x1, x2 in segments:
+            sub_arr = arr[:, x1:x2]
+            row_indices = np.where(sub_arr.sum(axis=1) > 0)[0]
+            if len(row_indices) == 0:
+                continue
+
+            y1, y2 = int(row_indices[0]), int(row_indices[-1]) + 1
+            cropped = self.image.crop((x1, y1, x2, y2))
+
+            target_inner = 200
+            w, h = cropped.size
+            scale = target_inner / max(w, h)
+            new_w = max(1, int(w * scale))
+            new_h = max(1, int(h * scale))
+            resized = cropped.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+            square_280 = Image.new("L", (280, 280), color=0)
+            paste_x = (280 - new_w) // 2
+            paste_y = (280 - new_h) // 2
+            square_280.paste(resized, (paste_x, paste_y))
+
+            symbol_images.append(square_280)
+
+        return symbol_images
+
+    def segment_and_predict(self) -> None:
+        if self.model is None:
+            messagebox.showwarning("Внимание", "Модель не загружена!")
+            return
+
+        for win_pair in self.symbol_windows:
+            win_pair.destroy()
+        self.symbol_windows.clear()
+
+        symbols = self._split_symbols_by_width()
+        if not symbols:
+            self.total_result_label.config(text="Символы не найдены — нарисуйте что-нибудь")
+            return
+
+        predictions: list[str] = []
+        for idx, sym_img in enumerate(symbols):
+            offset_x = 50 + idx * 300
+            win_pair = SymbolWindowPair(
+                parent=self.root,
+                model=self.model,
+                symbol_idx=idx,
+                hr_image=sym_img,
+                x_offset=offset_x,
+            )
+            pred = win_pair.predict()
+            predictions.append(pred)
+            self.symbol_windows.append(win_pair)
+
+        result_str = "".join(predictions)
+        self.total_result_label.config(text=f"Результат строки: {result_str}")
+
+
+if __name__ == "__main__":
+    app = MultiSymbolApp()
+    app.root.mainloop()
